@@ -82,8 +82,10 @@ function render() {
   if (!rows.length) { $('list').innerHTML = ''; $('msg').textContent = "Choisissez un point d'entrée dans la liste de gauche."; return; }
   const years = availableYears();
   if (!years.length) { $('msg').textContent = "Aucune valeur d'année trouvée pour l'établissement."; return; }
-  const year = years.includes(opts.year) ? opts.year : years[years.length - 1];
-  const ys = $('year'); ys.innerHTML = years.map(y => `<option>${y}</option>`).join(''); ys.value = year;
+  const cnt = y => rows.filter(r => num(r['A' + y]) !== null).length;
+  let best = years[0]; years.forEach(y => { if (cnt(y) >= cnt(best)) best = y; });
+  const year = years.includes(opts.year) ? opts.year : best;
+  const ys = $('year'); ys.innerHTML = years.map(y => `<option value="${y}">${y} (${cnt(y)} valeurs)</option>`).join(''); ys.value = String(year);
 
   const inds = [...new Set(rows.map(r => r.libelle_indicateur).filter(Boolean))];
   let sel = (opts.sel || []).filter(x => inds.includes(x));
@@ -115,7 +117,8 @@ function render() {
     }).filter(o => o.epl !== null || LEVELS.some(([n]) => o[n] !== null));
     const card = document.createElement('div'); card.className = 'card';
     const h = document.createElement('h4'); h.textContent = `${ind} — ${year}`; card.appendChild(h);
-    if (!data.length) { const p = document.createElement('div'); p.textContent = 'Pas de valeur pour cette année.'; card.appendChild(p); $('out').appendChild(card); return; }
+    if (!data.length) { const p = document.createElement('div'); const av = years.filter(y => sub.some(r => num(r['A' + y]) !== null));
+      p.textContent = 'Pas de valeur pour cette année.' + (av.length ? ' Années disponibles pour cet indicateur : ' + av.join(', ') + '.' : ''); card.appendChild(p); $('out').appendChild(card); return; }
     const radar = mode === 'auto' && data.length >= 3;
     const box = document.createElement('div'); box.className = 'box';
     box.style.height = (radar ? 360 : Math.max(240, 40 + data.length * 22)) + 'px';
