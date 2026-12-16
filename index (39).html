@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Radar EPLE / département / académie / national</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; color: #333; }
+  #bar { padding: 6px 10px; font-size: 13px; border-bottom: 1px solid #ddd; }
+  #wrap { position: absolute; top: 34px; bottom: 0; left: 0; right: 0; padding: 6px; }
+  #msg { padding: 20px; color: #777; }
+</style>
+</head>
+<body>
+<div id="bar"><label><input type="checkbox" id="b100"> Base 100 = national (pour comparer des indicateurs d'unités différentes)</label></div>
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="msg" hidden>Associez au moins les colonnes « Libellé » et « EPLE » dans le panneau de droite du widget.</div>
+<script>
+let chart = null, rows = [], base100 = false;
+
+grist.ready({
+  requiredAccess: 'read table',
+  columns: [
+    { name: 'axe', title: 'Libellé de l\'axe (indicateur)', type: 'Any' },
+    { name: 'epl', title: 'EPLE', type: 'Numeric' },
+    { name: 'dep', title: 'Département', type: 'Numeric', optional: true },
+    { name: 'aca', title: 'Académie', type: 'Numeric', optional: true },
+    { name: 'nat', title: 'National', type: 'Numeric', optional: true },
+  ],
+});
+
+function wrap(text, n) {
+  const words = String(text).split(' '), lines = [];
+  let cur = '';
+  for (const w of words) {
+    if ((cur + ' ' + w).trim().length > n && cur) { lines.push(cur); cur = w; }
+    else { cur = (cur + ' ' + w).trim(); }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+function draw() {
+  const msg = document.getElementById('msg'), wrapEl = document.getElementById('wrap');
+  const data = rows.filter(r => num(r.epl) !== null);
+  if (!data.length) { msg.hidden = false; wrapEl.hidden = true; return; }
+  msg.hidden = true; wrapEl.hidden = false;
+  const use = base100 ? data.filter(r => num(r.nat) !== null && r.nat !== 0) : data;
+  const val = (r, k) => {
+    const v = num(r[k]);
+    if (v === null) return null;
+    return base100 ? Math.round((v / r.nat) * 1000) / 10 : v;
+  };
+  const defs = [
+    ['epl', 'EPLE', '#1F4E79', 3, []],
+    ['dep', 'Département', '#2A9D8F', 2, []],
+    ['aca', 'Académie', '#E9A23B', 2, []],
+    ['nat', 'National', '#888888', 2, [6, 4]],
+  ];
+  const datasets = defs
+    .filter(([k]) => use.some(r => num(r[k]) !== null))
+    .map(([k, label, color, w, dash]) => ({
+      label, data: use.map(r => val(r, k)), borderColor: color, backgroundColor: color + '22',
+      borderWidth: w, borderDash: dash, pointRadius: 3, spanGaps: true, fill: k === 'epl',
+    }));
+  const cfg = {
+    type: 'radar',
+    data: { labels: use.map(r => wrap(r.axe, 22)), datasets },
+    options: {
+      maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom' } },
+      scales: { r: { beginAtZero: !base100, pointLabels: { font: { size: 11 } } } },
+    },
+  };
+  if (chart) chart.destroy();
+  chart = new Chart(document.getElementById('c'), cfg);
+}
+
+grist.onRecords(recs => {
+  const mapped = grist.mapColumnNames(recs);
+  if (!mapped) { rows = []; } else { rows = mapped; }
+  draw();
+});
+
+grist.onOptions(opts => {
+  base100 = !!(opts && opts.base100);
+  document.getElementById('b100').checked = base100;
+  draw();
+});
+
+document.getElementById('b100').addEventListener('change', e => {
+  base100 = e.target.checked;
+  grist.setOption('base100', base100);
+  draw();
+});
+</script>
+</body>
+</html>
