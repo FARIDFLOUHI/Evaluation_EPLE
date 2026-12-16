@@ -27,6 +27,7 @@
     <option value="bar">Barres groupées</option>
   </select></label>
   <label><input type="checkbox" id="b100"> Base 100 = EPLE</label>
+  <label><input type="checkbox" id="merge"> Réunir les indicateurs cochés dans un seul graphique</label>
 </div>
 <details open>
   <summary id="sumlab">Indicateurs à afficher</summary>
@@ -43,7 +44,7 @@ const LEVELS = [['Département', 'Département', '#e08a00'], ['Académie', 'Acad
 const $ = id => document.getElementById(id);
 
 grist.ready({ requiredAccess: 'full' });
-grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; if (opts.mode) $('mode').value = opts.mode; render(); });
+grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; render(); });
 grist.onRecords(async recs => { rows = recs || []; await loadRefs(); render(); }, { includeColumns: 'all' });
 
 async function loadRefs() {
@@ -74,6 +75,7 @@ function save(k, v) { opts[k] = v; grist.setOption(k, v); }
 $('year').onchange = e => { save('year', +e.target.value); render(); };
 $('mode').onchange = e => { save('mode', e.target.value); render(); };
 $('b100').onchange = e => { save('base100', e.target.checked); render(); };
+$('merge').onchange = e => { save('merge', e.target.checked); render(); };
 
 function render() {
   $('msg').textContent = '';
@@ -104,10 +106,14 @@ function render() {
   $('sumlab').textContent = `Indicateurs à afficher (${sel.length} sur ${inds.length})`;
 
   const b100 = $('b100').checked, mode = $('mode').value;
-  sel.forEach(ind => {
-    const sub = rows.filter(r => r.libelle_indicateur === ind);
+  const merged = $('merge').checked && sel.length > 1;
+  const groups = merged
+    ? [{ title: sel.length + ' indicateurs réunis', sub: sel.flatMap(i => rows.filter(r => r.libelle_indicateur === i)), pref: true }]
+    : sel.map(i => ({ title: i, sub: rows.filter(r => r.libelle_indicateur === i), pref: false }));
+  groups.forEach(g => {
+    const sub = g.sub;
     const data = sub.map(r => {
-      const o = { lab: String(r.libelle_modalite), epl: num(r['A' + year]) };
+      const o = { lab: g.pref ? r.libelle_indicateur + ' · ' + r.libelle_modalite : String(r.libelle_modalite), epl: num(r['A' + year]) };
       LEVELS.forEach(([niv]) => {
         const z = zones[niv];
         const rec = z ? refs[z + '§' + key(r.libelle_indicateur, r.libelle_modalite)] : null;
@@ -116,10 +122,11 @@ function render() {
       return o;
     }).filter(o => o.epl !== null || LEVELS.some(([n]) => o[n] !== null));
     const card = document.createElement('div'); card.className = 'card';
-    const h = document.createElement('h4'); h.textContent = `${ind} — ${year}`; card.appendChild(h);
+    const h = document.createElement('h4'); h.textContent = `${g.title} — ${year}`; card.appendChild(h);
     if (!data.length) { const p = document.createElement('div'); const av = years.filter(y => sub.some(r => num(r['A' + y]) !== null));
       p.textContent = 'Pas de valeur pour cette année.' + (av.length ? ' Années disponibles pour cet indicateur : ' + av.join(', ') + '.' : ''); card.appendChild(p); $('out').appendChild(card); return; }
-    const radar = mode === 'auto' && data.length >= 3;
+    const radar = mode === 'auto' && data.length >= 3 && data.length <= 16;
+    if (mode === 'auto' && data.length > 16) { const n = document.createElement('div'); n.style.color = '#777'; n.textContent = 'Plus de 16 axes : affichage en barres pour rester lisible.'; card.appendChild(n); }
     const box = document.createElement('div'); box.className = 'box';
     box.style.height = (radar ? 360 : Math.max(240, 40 + data.length * 22)) + 'px';
     const cv = document.createElement('canvas'); box.appendChild(cv); card.appendChild(box); $('out').appendChild(card);
