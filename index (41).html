@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Comparaison EPLE</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 8px; font-size: 13px; }
+  #bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+  select { font-size: 13px; padding: 3px; }
+  details { margin-bottom: 8px; }
+  summary { cursor: pointer; font-weight: 600; }
+  #list { max-height: 170px; overflow: auto; padding: 4px 0 0 4px; }
+  #list label { display: block; padding: 1px 0; }
+  .card { border: 1px solid #ddd; border-radius: 6px; padding: 6px; margin-bottom: 10px; }
+  .card h4 { margin: 0 0 4px 0; font-size: 13px; }
+  .box { position: relative; }
+  #msg { color: #a33; padding: 6px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <label>Année : <select id="year"></select></label>
+  <label>Affichage : <select id="mode">
+    <option value="auto">Radar (barres si moins de 3 modalités)</option>
+    <option value="bar">Barres groupées</option>
+  </select></label>
+  <label><input type="checkbox" id="b100"> Base 100 = EPLE</label>
+</div>
+<details open>
+  <summary id="sumlab">Indicateurs à afficher</summary>
+  <div id="list"></div>
+</details>
+<div id="msg"></div>
+<div id="out"></div>
+<script>
+let rows = [], refs = {}, zones = {}, opts = {}, charts = [], loaded = false;
+const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+const key = (i, m) => String(i == null ? '' : i).trim() + '|' + String(m == null ? '' : m).trim();
+const YEARS = []; for (let y = 2015; y <= 2030; y++) YEARS.push(y);
+const LEVELS = [['Département', 'Département', '#e08a00'], ['Académie', 'Académie', '#2f9e44'], ['France', 'France', '#7a7a7a']];
+const $ = id => document.getElementById(id);
+
+grist.ready({ requiredAccess: 'full' });
+grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; if (opts.mode) $('mode').value = opts.mode; render(); });
+grist.onRecords(async recs => { rows = recs || []; await loadRefs(); render(); }, { includeColumns: 'all' });
+
+async function loadRefs() {
+  try {
+    const z = await grist.docApi.fetchTable('Zones');
+    zones = {};
+    (z.Niveau || []).forEach((n, i) => { zones[n] = String((z.Zone || [])[i] || '').trim(); });
+    const r = await grist.docApi.fetchTable('References');
+    refs = {};
+    const ys = YEARS.filter(y => r['A' + y]);
+    (r.libelle_zone || []).forEach((zn, i) => {
+      const o = {}; ys.forEach(y => { o[y] = r['A' + y][i]; });
+      refs[String(zn || '').trim() + '§' + key(r.libelle_indicateur[i], r.libelle_modalite[i])] = o;
+    });
+    loaded = true;
+  } catch (e) {
+    loaded = false;
+    $('msg').textContent = "Accès impossible aux tableaux « References » et « Zones » : choisissez l'accès complet dans le panneau du widget.";
+  }
+}
+
+function availableYears() {
+  return YEARS.filter(y => rows.some(r => num(r['A' + y]) !== null));
+}
+
+function save(k, v) { opts[k] = v; grist.setOption(k, v); }
+
+$('year').onchange = e => { save('year', +e.target.value); render(); };
+$('mode').onchange = e => { save('mode', e.target.value); render(); };
+$('b100').onchange = e => { save('base100', e.target.checked); render(); };
+
+function render() {
+  $('msg').textContent = '';
+  charts.forEach(c => c.destroy()); charts = [];
+  $('out').innerHTML = '';
+  if (!rows.length) { $('list').innerHTML = ''; $('msg').textContent = "Choisissez un point d'entrée dans la liste de gauche."; return; }
+  const years = availableYears();
+  if (!years.length) { $('msg').textContent = "Aucune valeur d'année trouvée pour l'établissement."; return; }
+  const year = years.includes(opts.year) ? opts.year : years[years.length - 1];
+  const ys = $('year'); ys.innerHTML = years.map(y => `<option>${y}</option>`).join(''); ys.value = year;
+
+  const inds = [...new Set(rows.map(r => r.libelle_indicateur).filter(Boolean))];
+  let sel = (opts.sel || []).filter(x => inds.includes(x));
+  if (!sel.length) sel = [inds[0]];
+  const list = $('list'); list.innerHTML = '';
+  inds.forEach(n => {
+    const l = document.createElement('label');
+    const c = document.createElement('input'); c.type = 'checkbox'; c.checked = sel.includes(n);
+    c.onchange = () => {
+      const cur = new Set((opts.sel && opts.sel.length ? opts.sel : [inds[0]]).filter(x => inds.includes(x)));
+      if (c.checked) cur.add(n); else cur.delete(n);
+      save('sel', [...cur]); render();
+    };
+    l.appendChild(c); l.appendChild(document.createTextNode(' ' + n)); list.appendChild(l);
+  });
+  $('sumlab').textContent = `Indicateurs à afficher (${sel.length} sur ${inds.length})`;
+
+  const b100 = $('b100').checked, mode = $('mode').value;
+  sel.forEach(ind => {
+    const sub = rows.filter(r => r.libelle_indicateur === ind);
+    const data = sub.map(r => {
+      const o = { lab: String(r.libelle_modalite), epl: num(r['A' + year]) };
+      LEVELS.forEach(([niv]) => {
+        const z = zones[niv];
+        const rec = z ? refs[z + '§' + key(r.libelle_indicateur, r.libelle_modalite)] : null;
+        o[niv] = rec ? num(rec[year]) : null;
+      });
+      return o;
+    }).filter(o => o.epl !== null || LEVELS.some(([n]) => o[n] !== null));
+    const card = document.createElement('div'); card.className = 'card';
+    const h = document.createElement('h4'); h.textContent = `${ind} — ${year}`; card.appendChild(h);
+    if (!data.length) { const p = document.createElement('div'); p.textContent = 'Pas de valeur pour cette année.'; card.appendChild(p); $('out').appendChild(card); return; }
+    const radar = mode === 'auto' && data.length >= 3;
+    const box = document.createElement('div'); box.className = 'box';
+    box.style.height = (radar ? 360 : Math.max(240, 40 + data.length * 22)) + 'px';
+    const cv = document.createElement('canvas'); box.appendChild(cv); card.appendChild(box); $('out').appendChild(card);
+    const f = (o, v) => { if (v === null) return null; if (!b100) return v; return o.epl ? Math.round(v / o.epl * 1000) / 10 : null; };
+    const ds = [{ k: 'epl', label: 'EPLE', col: '#1f5fbf' }].concat(LEVELS.map(([n, l, c]) => ({ k: n, label: l, col: c })))
+      .map(d => ({
+        label: d.label, data: data.map(o => f(o, d.k === 'epl' ? o.epl : o[d.k])),
+        borderColor: d.col, backgroundColor: radar ? d.col + '22' : d.col + 'cc', pointBackgroundColor: d.col, borderWidth: 2, spanGaps: true
+      })).filter(d => d.data.some(v => v !== null));
+    charts.push(new Chart(cv, {
+      type: radar ? 'radar' : 'bar',
+      data: { labels: data.map(o => o.lab), datasets: ds },
+      options: Object.assign({ maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } },
+        radar ? { scales: { r: { beginAtZero: !b100, pointLabels: { font: { size: 11 } } } } }
+              : { indexAxis: 'y', scales: { x: { beginAtZero: !b100 } } })
+    }));
+  });
+  if (!loaded) $('msg').textContent = "Les valeurs du département, de l'académie et de la France ne sont pas lues : vérifiez l'accès complet du widget.";
+}
+</script>
+</body>
+</html>
