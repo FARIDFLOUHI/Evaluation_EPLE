@@ -49,6 +49,7 @@
 <div id="msg"></div>
 <div id="out"></div>
 <script>
+let rid = 0;
 let rows = [], refs = {}, zones = {}, opts = {}, charts = [], loaded = false;
 const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
 const key = (i, m) => String(i == null ? '' : i).trim() + '|' + String(m == null ? '' : m).trim();
@@ -94,7 +95,7 @@ $('b100').onchange = e => { save('base100', e.target.checked); render(); };
 $('merge').onchange = e => { save('merge', e.target.checked); render(); };
 
 
-async function renderEach() {
+async function renderEach(myId) {
   let syn, reg, ref;
   try {
     syn = await grist.docApi.fetchTable('Synthese');
@@ -104,6 +105,7 @@ async function renderEach() {
     $('msg').textContent = "Accès impossible aux tableaux du document : choisissez l'accès complet dans le panneau du widget.";
     return;
   }
+  if (myId !== rid) return;
   const out = $('out');
   const rd = document.createElement('div'); rd.className = 'resume'; rd.textContent = (reg.Resume || [])[0] || ''; out.appendChild(rd);
   const inds = (syn.Cle || []).map((c, i) => ({ cle: c, label: syn.Indicateur[i], mine: num(syn.Mon_etab[i]), med: num(syn.Mediane[i]) })).filter(x => x.cle);
@@ -147,7 +149,7 @@ async function renderEach() {
   card.appendChild(t);
 }
 
-async function renderComp() {
+async function renderComp(myId) {
   let syn, reg;
   try {
     syn = await grist.docApi.fetchTable('Synthese');
@@ -156,6 +158,7 @@ async function renderComp() {
     $('msg').textContent = "Accès impossible aux tableaux « Synthese » et « Reglages » : choisissez l'accès complet dans le panneau du widget.";
     return;
   }
+  if (myId !== rid) return;
   const out = $('out');
   const resume = (reg.Resume || [])[0] || '';
   const rd = document.createElement('div'); rd.className = 'resume'; rd.textContent = resume; out.appendChild(rd);
@@ -201,6 +204,8 @@ async function renderComp() {
 }
 
 function render() {
+  rid++;
+  const myId = rid;
   $('msg').textContent = '';
   charts.forEach(c => c.destroy()); charts = [];
   $('out').innerHTML = '';
@@ -209,8 +214,8 @@ function render() {
   $('listbox').style.display = comp ? 'none' : '';
   $('refresh').style.display = comp ? '' : 'none';
   $('indctl').style.display = (v === 'each') ? '' : 'none';
-  if (v === 'comp') { renderComp(); return; }
-  if (v === 'each') { renderEach(); return; }
+  if (v === 'comp') { renderComp(myId); return; }
+  if (v === 'each') { renderEach(myId); return; }
   if (!rows.length) { $('list').innerHTML = ''; $('msg').textContent = "Choisissez un point d'entrée dans la liste de gauche."; return; }
   const years = availableYears();
   if (!years.length) { $('msg').textContent = "Aucune valeur d'année trouvée pour l'établissement."; return; }
