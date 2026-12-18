@@ -29,9 +29,16 @@
     <option value="arch">Indicateurs Archipel (EPLE, département, académie, France)</option>
     <option value="comp">Collèges comparables : position</option>
     <option value="each">Collèges comparables : un par un</option>
+    <option value="rel">Croiser deux indicateurs (nuage de points)</option>
   </select></label>
   <label id="grpctl" style="display:none">Groupe : <select id="grp"></select></label>
   <label id="indctl" style="display:none">Indicateur : <select id="ind"></select></label>
+  <span id="relctl" style="display:none">
+    <label>Horizontal : <select id="xsel"></select></label>
+    <label>Vertical : <select id="ysel"></select></label>
+    <label>Mettre en évidence : <select id="hl"></select></label>
+    <label><input type="checkbox" id="ipsc"> Teinte selon l'IPS</label>
+  </span>
   <button id="refresh" style="display:none">Actualiser</button>
   <span id="archctl" style="display:contents">
   <label>Année : <select id="year"></select></label>
@@ -59,7 +66,7 @@ const LEVELS = [['Département', 'Département', '#e08a00'], ['Académie', 'Acad
 const $ = id => document.getElementById(id);
 
 grist.ready({ requiredAccess: 'full' });
-grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; $('view').value = (opts.view === 'comp' || opts.view === 'each') ? opts.view : 'arch'; render(); });
+grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; $('view').value = ['comp', 'each', 'rel'].includes(opts.view) ? opts.view : 'arch'; $('ipsc').checked = !!opts.ipsc; render(); });
 grist.onRecords(async recs => { rows = recs || []; await loadRefs(); render(); }, { includeColumns: 'all' });
 
 async function loadRefs() {
@@ -92,6 +99,10 @@ $('view').onchange = e => { save('view', e.target.value); render(); };
 $('refresh').onclick = () => render();
 $('ind').onchange = e => { save('ind', e.target.value); render(); };
 $('grp').onchange = e => { save('grp', e.target.value); save('ind', ''); render(); };
+$('xsel').onchange = e => { save('rx', e.target.value); render(); };
+$('ysel').onchange = e => { save('ry', e.target.value); render(); };
+$('hl').onchange = e => { save('hl', e.target.value); render(); };
+$('ipsc').onchange = e => { save('ipsc', e.target.checked); render(); };
 $('mode').onchange = e => { save('mode', e.target.value); render(); };
 $('b100').onchange = e => { save('base100', e.target.checked); render(); };
 $('merge').onchange = e => { save('merge', e.target.checked); render(); };
@@ -233,20 +244,94 @@ async function renderComp(myId) {
   card.appendChild(t);
 }
 
+const ptKey = o => o.uai ? String(o.uai) : (o.nom + '|' + o.com + '|' + o.dep);
+async function renderRel(myId) {
+  let d;
+  try { d = await loadSyn(); } catch (e) {
+    $('msg').textContent = e.message === 'nocalc' ? "La colonne « Calc » est absente de la table Synthese : suivez l'étape de mise à jour des formules." : "Accès impossible aux tableaux du document : choisissez l'accès complet dans le panneau du widget.";
+    return;
+  }
+  if (myId !== rid) return;
+  const list = d.rows.filter(r => r.c.items && r.c.items.length && r.c.mine !== null && r.c.mine !== undefined);
+  if (list.length < 2) { $('msg').textContent = "Il faut au moins deux indicateurs avec des valeurs pour croiser."; return; }
+  const optHtml = list.map(r => `<option value="${r.cle}">${r.groupe} : ${r.label}</option>`).join('');
+  $('xsel').innerHTML = optHtml; $('ysel').innerHTML = optHtml;
+  const pick = (k, alt) => (list.find(r => r.cle === k) || list.find(r => r.cle === alt) || list[0]);
+  const rx = pick(opts.rx, 'Eloign');
+  const ry = pick(opts.ry, 'Pass_2GT') === rx ? (list.find(r => r !== rx)) : pick(opts.ry, 'Pass_2GT');
+  $('xsel').value = rx.cle; $('ysel').value = ry.cle;
+  const mapX = {}; rx.c.items.forEach(o => { mapX[ptKey(o)] = o; });
+  const pts = [];
+  ry.c.items.forEach(o => { const a = mapX[ptKey(o)]; if (a) pts.push({ x: a.v, y: o.v, nom: o.nom, com: o.com, dep: o.dep, ips: o.ips, k: ptKey(o) }); });
+  const hlSel = $('hl');
+  const sortedPts = pts.slice().sort((a, b) => (a.nom + a.com).localeCompare(b.nom + b.com));
+  hlSel.innerHTML = '<option value="">(aucun)</option>' + sortedPts.map(p => `<option value="${p.k.replace(/"/g, '&quot;')}">${p.nom} (${p.com})</option>`).join('');
+  hlSel.value = pts.some(p => p.k === opts.hl) ? opts.hl : '';
+  const out = $('out');
+  const rd = document.createElement('div'); rd.className = 'resume'; rd.textContent = d.resume; out.appendChild(rd);
+  if (!pts.length) { $('msg').textContent = "Aucun collège comparable n'a de valeur pour les deux indicateurs. Vérifiez les imports d'Archipel."; return; }
+  const mine = { x: rx.c.mine, y: ry.c.mine };
+  const hlp = pts.find(p => p.k === hlSel.value) || null;
+  const rest = pts.filter(p => p !== hlp);
+  const ipsV = pts.map(p => p.ips).filter(v => v !== null && v !== undefined);
+  const lo = Math.min(...ipsV), hi = Math.max(...ipsV);
+  const col = p => {
+    if (!$('ipsc').checked || p.ips === null || p.ips === undefined || hi === lo) return '#9aa5b1';
+    const t = (p.ips - lo) / (hi - lo);
+    return `hsl(210, 55%, ${82 - t * 52}%)`;
+  };
+  const card = document.createElement('div'); card.className = 'card';
+  const h = document.createElement('h4'); h.textContent = `${ry.label}  en fonction de  ${rx.label} — ${pts.length} collèges comparables`; card.appendChild(h);
+  const nt = document.createElement('div'); nt.style.cssText = 'color:#777;margin-bottom:4px';
+  nt.textContent = "Chaque point est un collège comparable ; le point bleu est notre établissement. Lignes vertes : médianes. Une relation visible n'est pas une explication : quelques dizaines de collèges seulement." + ($('ipsc').checked ? " Teinte : plus l'IPS est élevé, plus le point est foncé." : '');
+  card.appendChild(nt);
+  const box = document.createElement('div'); box.className = 'box'; box.style.height = '460px';
+  const cv = document.createElement('canvas'); box.appendChild(cv); card.appendChild(box); out.appendChild(card);
+  const labelPlugin = { id: 'lbl', afterDatasetsDraw(ch) {
+    const c = ch.ctx; c.save(); c.font = 'bold 12px system-ui'; c.textBaseline = 'bottom';
+    const put = (xv, yv, txt, color) => { const X = ch.scales.x.getPixelForValue(xv), Y = ch.scales.y.getPixelForValue(yv); const w = c.measureText(txt).width; const a = ch.chartArea; const tx = Math.min(X + 10, a.right - w - 2); c.fillStyle = '#fff'; c.fillRect(tx - 2, Y - 24, w + 4, 15); c.fillStyle = color; c.fillText(txt, tx, Y - 10); };
+    put(mine.x, mine.y, 'Notre établissement', '#1f5fbf');
+    if (hlp) put(hlp.x, hlp.y, hlp.nom, '#d9730d');
+    c.restore();
+  } };
+  const medLines = { id: 'med2', afterDatasetsDraw(ch) {
+    const a = ch.chartArea, c = ch.ctx; c.save(); c.strokeStyle = '#2f9e44'; c.lineWidth = 1.5; c.setLineDash([6, 4]);
+    if (rx.c.med !== null && rx.c.med !== undefined) { const X = ch.scales.x.getPixelForValue(rx.c.med); c.beginPath(); c.moveTo(X, a.top); c.lineTo(X, a.bottom); c.stroke(); }
+    if (ry.c.med !== null && ry.c.med !== undefined) { const Y = ch.scales.y.getPixelForValue(ry.c.med); c.beginPath(); c.moveTo(a.left, Y); c.lineTo(a.right, Y); c.stroke(); }
+    c.restore();
+  } };
+  const ds = [
+    { label: 'Comparables', data: rest, backgroundColor: rest.map(col), borderColor: '#6b7785', pointRadius: 5, pointHoverRadius: 7 },
+    { label: 'Mis en évidence', data: hlp ? [hlp] : [], backgroundColor: '#f08c1f', borderColor: '#b35a00', borderWidth: 2, pointRadius: 9 },
+    { label: 'Notre établissement', data: [mine], backgroundColor: '#1f5fbf', borderColor: '#0b2d63', borderWidth: 2, pointRadius: 10, pointStyle: 'rectRot' }
+  ];
+  charts.push(new Chart(cv, {
+    type: 'scatter', data: { datasets: ds },
+    options: { maintainAspectRatio: false, layout: { padding: { top: 14, right: 10 } },
+      plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: {
+        title: c => { const r = c[0].raw; return r.nom ? `${r.nom}${r.com ? ' (' + r.com + ')' : ''}` : 'Notre établissement'; },
+        label: c => [`${rx.label} : ${c.raw.x}`, `${ry.label} : ${c.raw.y}`].concat(c.raw.ips !== null && c.raw.ips !== undefined && c.raw.nom ? ['IPS : ' + c.raw.ips] : []) } } },
+      scales: { x: { title: { display: true, text: rx.label }, grace: '5%' }, y: { title: { display: true, text: ry.label }, grace: '5%' } } },
+    plugins: [medLines, labelPlugin]
+  }));
+}
+
 function render() {
   rid++;
   const myId = rid;
   $('msg').textContent = '';
   charts.forEach(c => c.destroy()); charts = [];
   $('out').innerHTML = '';
-  const v = $('view').value, comp = (v === 'comp' || v === 'each');
+  const v = $('view').value, comp = (v === 'comp' || v === 'each' || v === 'rel');
   $('archctl').style.display = comp ? 'none' : 'contents';
   $('listbox').style.display = comp ? 'none' : '';
   $('refresh').style.display = comp ? '' : 'none';
   $('indctl').style.display = (v === 'each') ? '' : 'none';
-  $('grpctl').style.display = comp ? '' : 'none';
+  $('grpctl').style.display = (v === 'comp' || v === 'each') ? '' : 'none';
+  $('relctl').style.display = (v === 'rel') ? 'contents' : 'none';
   if (v === 'comp') { renderComp(myId); return; }
   if (v === 'each') { renderEach(myId); return; }
+  if (v === 'rel') { renderRel(myId); return; }
   if (!rows.length) { $('list').innerHTML = ''; $('msg').textContent = "Choisissez un point d'entrée dans la liste de gauche."; return; }
   const years = availableYears();
   if (!years.length) { $('msg').textContent = "Aucune valeur d'année trouvée pour l'établissement."; return; }
