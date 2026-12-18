@@ -38,6 +38,7 @@
     <label>Vertical : <select id="ysel"></select></label>
     <label>Mettre en évidence : <select id="hl"></select></label>
     <label><input type="checkbox" id="ipsc"> Teinte selon l'IPS</label>
+    <label><input type="checkbox" id="reg"> Droite de régression</label>
   </span>
   <button id="refresh" style="display:none">Actualiser</button>
   <span id="archctl" style="display:contents">
@@ -66,7 +67,7 @@ const LEVELS = [['Département', 'Département', '#e08a00'], ['Académie', 'Acad
 const $ = id => document.getElementById(id);
 
 grist.ready({ requiredAccess: 'full' });
-grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; $('view').value = ['comp', 'each', 'rel'].includes(opts.view) ? opts.view : 'arch'; $('ipsc').checked = !!opts.ipsc; render(); });
+grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; $('view').value = ['comp', 'each', 'rel'].includes(opts.view) ? opts.view : 'arch'; $('ipsc').checked = !!opts.ipsc; $('reg').checked = !!opts.reg; render(); });
 grist.onRecords(async recs => { rows = recs || []; await loadRefs(); render(); }, { includeColumns: 'all' });
 
 async function loadRefs() {
@@ -103,6 +104,7 @@ $('xsel').onchange = e => { save('rx', e.target.value); render(); };
 $('ysel').onchange = e => { save('ry', e.target.value); render(); };
 $('hl').onchange = e => { save('hl', e.target.value); render(); };
 $('ipsc').onchange = e => { save('ipsc', e.target.checked); render(); };
+$('reg').onchange = e => { save('reg', e.target.checked); render(); };
 $('mode').onchange = e => { save('mode', e.target.value); render(); };
 $('b100').onchange = e => { save('base100', e.target.checked); render(); };
 $('merge').onchange = e => { save('merge', e.target.checked); render(); };
@@ -244,6 +246,18 @@ async function renderComp(myId) {
   card.appendChild(t);
 }
 
+const TCRIT = [0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042];
+function regress(pts) {
+  const n = pts.length; if (n < 4) return null;
+  const mx = pts.reduce((a, p) => a + p.x, 0) / n, my = pts.reduce((a, p) => a + p.y, 0) / n;
+  let sxx = 0, syy = 0, sxy = 0;
+  pts.forEach(p => { sxx += (p.x - mx) ** 2; syy += (p.y - my) ** 2; sxy += (p.x - mx) * (p.y - my); });
+  if (sxx === 0 || syy === 0) return null;
+  const a = sxy / sxx, b = my - a * mx, r = sxy / Math.sqrt(sxx * syy);
+  const df = n - 2, tc = df <= 30 ? TCRIT[df] : 2.0;
+  const t = Math.abs(r) * Math.sqrt(df / Math.max(1e-9, 1 - r * r));
+  return { n, a, b, r, r2: r * r, signif: t > tc };
+}
 const ptKey = o => o.uai ? String(o.uai) : (o.nom + '|' + o.com + '|' + o.dep);
 async function renderRel(myId) {
   let d;
@@ -300,11 +314,26 @@ async function renderRel(myId) {
     if (ry.c.med !== null && ry.c.med !== undefined) { const Y = ch.scales.y.getPixelForValue(ry.c.med); c.beginPath(); c.moveTo(a.left, Y); c.lineTo(a.right, Y); c.stroke(); }
     c.restore();
   } };
+  const rg = regress(pts);
+  if ($('reg').checked) {
+    const info = document.createElement('div'); info.style.cssText = 'margin:4px 0;padding:4px 6px;background:#f3f5f8;border-radius:4px';
+    if (!rg) info.textContent = "Droite impossible à calculer (trop peu de collèges ou valeurs identiques).";
+    else {
+      const f = v => (Math.round(v * 100) / 100).toString().replace('.', ',');
+      const att = rg.a * mine.x + rg.b, ec = mine.y - att;
+      const force = Math.abs(rg.r) < 0.3 ? 'faible' : (Math.abs(rg.r) < 0.6 ? 'modérée' : 'forte');
+      info.innerHTML = `<b>Droite des comparables</b> : vertical = ${f(rg.a)} × horizontal ${rg.b < 0 ? '−' : '+'} ${f(Math.abs(rg.b))}. Corrélation r = ${f(rg.r)} (R² = ${f(rg.r2)}), relation ${force}, ${rg.signif ? 'statistiquement significative au seuil de 5 %' : '<b>non significative au seuil de 5 %</b> : elle peut venir du hasard'}.<br>Notre établissement : valeur attendue sur la droite ${f(att)}, valeur observée ${f(mine.y)}, soit un écart de ${ec >= 0 ? '+' : '−'}${f(Math.abs(ec))}.<br><span style="color:#777">Calculée sur les ${rg.n} comparables, sans notre établissement. Une droite ne prouve pas une cause.</span>`;
+    }
+    card.appendChild(info);
+  }
+  const xs = pts.map(p => p.x).concat([mine.x]);
+  const xmin = Math.min(...xs), xmax = Math.max(...xs);
   const ds = [
     { label: 'Comparables', data: rest, backgroundColor: rest.map(col), borderColor: '#6b7785', pointRadius: 5, pointHoverRadius: 7 },
     { label: 'Mis en évidence', data: hlp ? [hlp] : [], backgroundColor: '#f08c1f', borderColor: '#b35a00', borderWidth: 2, pointRadius: 9 },
     { label: 'Notre établissement', data: [mine], backgroundColor: '#1f5fbf', borderColor: '#0b2d63', borderWidth: 2, pointRadius: 10, pointStyle: 'rectRot' }
   ];
+  if ($('reg').checked && rg) ds.push({ type: 'line', label: 'Droite de régression', data: [{ x: xmin, y: rg.a * xmin + rg.b }, { x: xmax, y: rg.a * xmax + rg.b }], borderColor: '#c92a2a', borderWidth: 2, pointRadius: 0, fill: false, tension: 0 });
   charts.push(new Chart(cv, {
     type: 'scatter', data: { datasets: ds },
     options: { maintainAspectRatio: false, layout: { padding: { top: 14, right: 10 } },
