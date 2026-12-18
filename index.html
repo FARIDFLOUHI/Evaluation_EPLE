@@ -39,6 +39,7 @@
     <label>Mettre en évidence : <select id="hl"></select></label>
     <label><input type="checkbox" id="ipsc"> Teinte selon l'IPS</label>
     <label><input type="checkbox" id="reg"> Droite de régression</label>
+    <label><input type="checkbox" id="simc"> Colorer les collèges similaires</label>
   </span>
   <button id="refresh" style="display:none">Actualiser</button>
   <span id="archctl" style="display:contents">
@@ -67,7 +68,7 @@ const LEVELS = [['Département', 'Département', '#e08a00'], ['Académie', 'Acad
 const $ = id => document.getElementById(id);
 
 grist.ready({ requiredAccess: 'full' });
-grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; $('view').value = ['comp', 'each', 'rel'].includes(opts.view) ? opts.view : 'arch'; $('ipsc').checked = !!opts.ipsc; $('reg').checked = !!opts.reg; render(); });
+grist.onOptions(o => { opts = o || {}; $('b100').checked = !!opts.base100; $('merge').checked = !!opts.merge; if (opts.mode) $('mode').value = opts.mode; $('view').value = ['comp', 'each', 'rel'].includes(opts.view) ? opts.view : 'arch'; $('ipsc').checked = !!opts.ipsc; $('reg').checked = !!opts.reg; $('simc').checked = !!opts.simc; render(); });
 grist.onRecords(async recs => { rows = recs || []; await loadRefs(); render(); }, { includeColumns: 'all' });
 
 async function loadRefs() {
@@ -105,6 +106,7 @@ $('ysel').onchange = e => { save('ry', e.target.value); render(); };
 $('hl').onchange = e => { save('hl', e.target.value); render(); };
 $('ipsc').onchange = e => { save('ipsc', e.target.checked); render(); };
 $('reg').onchange = e => { save('reg', e.target.checked); render(); };
+$('simc').onchange = e => { save('simc', e.target.checked); render(); };
 $('mode').onchange = e => { save('mode', e.target.value); render(); };
 $('b100').onchange = e => { save('base100', e.target.checked); render(); };
 $('merge').onchange = e => { save('merge', e.target.checked); render(); };
@@ -276,7 +278,7 @@ async function renderRel(myId) {
   $('xsel').value = rx.cle; $('ysel').value = ry.cle;
   const mapX = {}; rx.c.items.forEach(o => { mapX[ptKey(o)] = o; });
   const pts = [];
-  ry.c.items.forEach(o => { const a = mapX[ptKey(o)]; if (a) pts.push({ x: a.v, y: o.v, nom: o.nom, com: o.com, dep: o.dep, ips: o.ips, k: ptKey(o) }); });
+  ry.c.items.forEach(o => { const a = mapX[ptKey(o)]; if (a) pts.push({ x: a.v, y: o.v, nom: o.nom, com: o.com, dep: o.dep, ips: o.ips, k: ptKey(o), sim: !!o.sim }); });
   const hlSel = $('hl');
   const sortedPts = pts.slice().sort((a, b) => (a.nom + a.com).localeCompare(b.nom + b.com));
   hlSel.innerHTML = '<option value="">(aucun)</option>' + sortedPts.map(p => `<option value="${p.k.replace(/"/g, '&quot;')}">${p.nom} (${p.com})</option>`).join('');
@@ -294,10 +296,15 @@ async function renderRel(myId) {
     const t = (p.ips - lo) / (hi - lo);
     return `hsl(210, 55%, ${82 - t * 52}%)`;
   };
+  const hasSim = ry.c.items.some(o => 'sim' in o);
+  const simOn = $('simc').checked && hasSim;
+  const simPts = simOn ? rest.filter(p => p.sim) : [];
+  const basePts = simOn ? rest.filter(p => !p.sim) : rest;
   const card = document.createElement('div'); card.className = 'card';
   const h = document.createElement('h4'); h.textContent = `${ry.label}  en fonction de  ${rx.label} — ${pts.length} collèges comparables`; card.appendChild(h);
   const nt = document.createElement('div'); nt.style.cssText = 'color:#777;margin-bottom:4px';
   nt.textContent = "Chaque point est un collège comparable ; le point bleu est notre établissement. Lignes vertes : médianes. Une relation visible n'est pas une explication : quelques dizaines de collèges seulement." + ($('ipsc').checked ? " Teinte : plus l'IPS est élevé, plus le point est foncé." : '');
+  if ($('simc').checked) nt.textContent += hasSim ? ` Orange : les ${simPts.length} collèges similaires (mêmes critères que la comparaison habituelle).` : " La colonne « Calc » ne contient pas encore le repère des collèges similaires : suivez l'étape de mise à jour.";
   card.appendChild(nt);
   const box = document.createElement('div'); box.className = 'box'; box.style.height = '460px';
   const cv = document.createElement('canvas'); box.appendChild(cv); card.appendChild(box); out.appendChild(card);
@@ -305,7 +312,7 @@ async function renderRel(myId) {
     const c = ch.ctx; c.save(); c.font = 'bold 12px system-ui'; c.textBaseline = 'bottom';
     const put = (xv, yv, txt, color) => { const X = ch.scales.x.getPixelForValue(xv), Y = ch.scales.y.getPixelForValue(yv); const w = c.measureText(txt).width; const a = ch.chartArea; const tx = Math.min(X + 10, a.right - w - 2); c.fillStyle = '#fff'; c.fillRect(tx - 2, Y - 24, w + 4, 15); c.fillStyle = color; c.fillText(txt, tx, Y - 10); };
     put(mine.x, mine.y, 'Notre établissement', '#1f5fbf');
-    if (hlp) put(hlp.x, hlp.y, hlp.nom, '#d9730d');
+    if (hlp) put(hlp.x, hlp.y, hlp.nom, '#5b3ad1');
     c.restore();
   } };
   const medLines = { id: 'med2', afterDatasetsDraw(ch) {
@@ -329,8 +336,9 @@ async function renderRel(myId) {
   const xs = pts.map(p => p.x).concat([mine.x]);
   const xmin = Math.min(...xs), xmax = Math.max(...xs);
   const ds = [
-    { label: 'Comparables', data: rest, backgroundColor: rest.map(col), borderColor: '#6b7785', pointRadius: 5, pointHoverRadius: 7 },
-    { label: 'Mis en évidence', data: hlp ? [hlp] : [], backgroundColor: '#f08c1f', borderColor: '#b35a00', borderWidth: 2, pointRadius: 9 },
+    { label: 'Collèges comparables', data: basePts, backgroundColor: basePts.map(col), borderColor: '#6b7785', pointRadius: 5, pointHoverRadius: 7 },
+    { label: 'Collèges similaires', data: simPts, backgroundColor: '#f59f00', borderColor: '#b36b00', borderWidth: 1.5, pointRadius: 7, pointHoverRadius: 9 },
+    { label: 'Mis en évidence', data: hlp ? [hlp] : [], backgroundColor: '#7048e8', borderColor: '#3b1fa8', borderWidth: 2, pointRadius: 9 },
     { label: 'Notre établissement', data: [mine], backgroundColor: '#1f5fbf', borderColor: '#0b2d63', borderWidth: 2, pointRadius: 10, pointStyle: 'rectRot' }
   ];
   if ($('reg').checked && rg) ds.push({ type: 'line', label: 'Droite de régression', data: [{ x: xmin, y: rg.a * xmin + rg.b }, { x: xmax, y: rg.a * xmax + rg.b }], borderColor: '#c92a2a', borderWidth: 2, pointRadius: 0, fill: false, tension: 0 });
